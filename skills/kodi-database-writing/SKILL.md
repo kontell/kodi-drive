@@ -163,6 +163,15 @@ occupying only high ids came back with those ids unchanged after delete+add.
 That looks like a clean repair and is a bad reproduction. The failure is a
 reshuffle — a newest-first walk of a large library into vacated low numbers.
 
+Kodi's own music scanner falls over it: a rescan of the directory that holds
+the highest ids, with a song in it Kodi has no row for, drops another song of
+the directory
+([`kodi-library-data`](../kodi-library-data/plugin-sources.md)). MyVideos has
+the same plain keys at 22.0rc2: `idMovie`, `idShow`, `idEpisode`, `idMVideo`
+and `idSeason` are `integer primary key` (`xbmc/video/VideoDatabaseDDL.cpp`
+lines 80–166 at `d686683a`). Kodi 23 declares `AUTOINCREMENT` on all of these
+and on `idSong` (MyVideos151 and MyMusic85, xbmc PR #29622).
+
 Do not treat a Kodi song id as identity across a wipe. Keep a stable key (a
 server item id in the URL, or the file path) and look the live row up at use
 time.
@@ -260,8 +269,6 @@ column-level diff will not show you.
   been established from source; only its effect was measured.
 - Whether MyVideos147's data-only property holds for the final Kodi 22 release,
   rather than just the beta, is untested.
-- Whether `idMovie` / `idEpisode` are also plain `INTEGER PRIMARY KEY` (same
-  reuse) was not checked; only `idSong` on MyMusic83 was.
 
 ## See also
 

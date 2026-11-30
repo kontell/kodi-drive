@@ -196,6 +196,8 @@ The scanner-side facts live in [plugin-sources.md](plugin-sources.md), one secti
 - A clean given a directory still tests every bound folder
 - A stopped music scan leaves a directory hash without its songs
 - A plugin as a music source: one directory at a time
+- A music rescan that adds songs can drop others (Kodi 22)
+- Songs can be added to a directory by scanning another one
 
 ## What the public API cannot set or list
 
@@ -259,6 +261,12 @@ Only touch a profile that is not currently open.
   only a readback shows it.
 - `VideoLibrary.Clean` sent while a scan runs answers `OK` and cleans nothing;
   one error line in the log says so ([plugin-sources.md](plugin-sources.md)).
+- A music rescan that adds songs to the directory with the highest song ids
+  loses others of it on Kodi 22, with one error line a song and a scan that
+  ends as usual ([plugin-sources.md](plugin-sources.md)).
+- A music directory filed into from another listing and scanned in the same
+  scan keeps its songs in `song` and in no listing, with nothing logged
+  ([plugin-sources.md](plugin-sources.md)).
 - A clean whose `check_exists` call for a folder is never run hides that
   folder's row from every listing, with nothing logged about the row.
 - `RefreshTVShow` with `refreshepisodes: true` answers `OK` and hands back a

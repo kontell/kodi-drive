@@ -4,16 +4,16 @@ description: >
   Drive Kodi on Android and Android TV over ADB — screenshots, logs, installing a
   build, restarting the app, and pulling databases. Use when the Kodi you need is
   a TV box, a stick, or a phone, or when a bug only reproduces on Android. Covers
-  which local tools have no remote equivalent, reaching an EventServer that binds
-  IPv6 only and so ignores every builtin you send it, why deleting files under
-  Android/data fails while pushing succeeds, and the shell escaping that silently
-  answers zero.
+  finding the wireless debugging port again once it has changed, which local tools
+  have no remote equivalent, reaching an EventServer that binds IPv6 only and so
+  ignores every builtin you send it, why deleting files under Android/data fails
+  while pushing succeeds, and the shell escaping that silently answers zero.
 license: CC-BY-SA-4.0
 metadata:
   category: access
   verified-kodi: "21.3 Omega, 22.0b1 Piers"
   verified-platform: "Android TV, Android tablet, Android phone"
-  verified-date: "2026-08-23"
+  verified-date: "2026-12-01"
   verified-method: "observed"
 ---
 
@@ -36,15 +36,64 @@ adb devices
 ```
 
 **The port rotates on Android 11+ wireless debugging** — it changes on every
-reboot, and often more often than that. Reconnect and re-read it; never hardcode
-it into a script or a config file. `kodi-discover` reports currently-connected
-devices.
+reboot, and often more often than that. Reconnect and re-read it
+([Finding the port again](#finding-the-port-again)); never hardcode it into a
+script or a config file. `kodi-discover` reports currently-connected devices.
 
 Kodi's data directory on Android:
 
 ```
 /storage/emulated/0/Android/data/org.xbmc.kodi/files/.kodi
 ```
+
+### Finding the port again
+
+A device with wireless debugging on advertises the port over mDNS, so nobody has
+to read it off the screen. This asks for it, with nothing but Python:
+
+```sh
+python3 - <<'EOF'
+import socket, struct
+
+def skip_name(d, i):
+    while 0 < d[i] < 0xC0:
+        i += d[i] + 1
+    return i + (2 if d[i] else 1)
+
+service = b"\x10_adb-tls-connect\x04_tcp\x05local\0"
+query = struct.pack(">6H", 0, 0, 1, 0, 0, 0) + service + struct.pack(">2H", 12, 0x8001)
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+s.sendto(query, ("224.0.0.251", 5353))
+try:
+    while True:
+        d, (host, _) = s.recvfrom(9000)
+        questions, *records = struct.unpack(">4H", d[4:12])
+        i = 12
+        for _ in range(questions):
+            i = skip_name(d, i) + 4
+        for _ in range(sum(records)):
+            i = skip_name(d, i)
+            kind, size = struct.unpack(">H6xH", d[i:i + 10])
+            if kind == 33:  # SRV: priority, weight, port
+                print(host, struct.unpack(">H", d[i + 14:i + 16])[0])
+            i += 10 + size
+except socket.timeout:
+    pass
+EOF
+```
+
+It prints an address and a port for each device that answers, which can be more
+than one: go by the address you have, then `adb connect` and check
+`adb -s $D shell getprop ro.product.model`. The device still knows this host's
+key, so no new pairing is needed. The query is link-local multicast (RFC 6762) and
+does not reach another subnet.
+
+`adb mdns services` lists the same port, on the `_adb-tls-connect._tcp` line, but
+only if the adb **server** has mDNS. Debian's adb (34.0.5) has none: it lists
+nothing and exits 0. An SDK client (37.0.1) goes on using a Debian server that is
+already running, as both call themselves 1.0.41, and then lists nothing either.
+`adb mdns check` tells them apart: it names a daemon, or prints an empty line.
 
 ## Local tool to remote equivalent
 
@@ -272,6 +321,8 @@ mere add-on enable/disable bounce. See
 ## What fails silently
 
 - A rotated wireless-debugging port makes a working config fail to connect.
+- `adb mdns services` against an adb server without mDNS lists nothing and exits
+  0, which reads as a device that does not advertise itself.
 - JSON-RPC against a stopped Kodi hangs instead of refusing.
 - `rm -rf` under `Android/data` denies permission per file, so a loop reports
   partial success and leaves the tree intact.
@@ -288,6 +339,7 @@ mere add-on enable/disable bounce. See
 
 ## Open questions
 
+- Whether a device in standby answers the mDNS query has not been checked.
 - The permission behaviour under `Android/data` was observed on an Android TV
   device without root. Rooted devices, and `/sdcard` paths outside `Android/data`,
   have not been checked and may behave differently.

@@ -9,9 +9,9 @@ description: >
 license: CC-BY-SA-4.0
 metadata:
   category: diagnosis
-  verified-kodi: "23.0-ALPHA1, 22.0-BETA1 Piers, 21.3 Omega"
+  verified-kodi: "23.0-ALPHA1, 22.0-RC1 Piers, 22.0-BETA1 Piers, 21.3 Omega"
   verified-platform: "Android TV, Linux x86_64, Linux Flatpak"
-  verified-date: "2026-10-29"
+  verified-date: "2026-12-02"
   verified-method: "observed"
 ---
 
@@ -73,6 +73,36 @@ shut down, because stopping a Python service requires the GIL.
 **Sample CPU over minutes, not seconds.** A 61-second window read 91% where the
 13-minute average was 24%. The short sample suggested a runaway spin and sent the
 analysis the wrong way.
+
+## A Python call during an add-on's stop
+
+A Kodi that froze while some add-on was being disabled or updated, with an
+add-on's thread inside `xbmc.Player().pause()`, is the deadlock that
+[`kodi-addon-lifecycle`](../kodi-addon-lifecycle/SKILL.md#playerpause-during-a-stop-freezes-kodi-for-good)
+explains. An info label request gets no answer. Three threads give it away in
+`thread apply all bt`, trimmed here from a headless Kodi 22 build with line
+numbers; the Flatpak 22.0-RC1 shows the same frames without them:
+
+```
+Thread 1 "kodi.bin"
+#6  CScriptInvocationManager::Process  at ScriptInvocationManager.cpp:41
+#7  CApplication::Process              at Application.cpp:2407
+#8  CApplication::Run
+Thread "JobWorker"
+#4  take_gil ()                        libpython3.13.so.1.0
+#5  PyEval_RestoreThread ()            libpython3.13.so.1.0
+#6  CPythonInvoker::stop               at PythonInvoker.cpp:541
+#8  CScriptInvocationManager::Stop     at ScriptInvocationManager.cpp:339
+#9  ADDON::CServiceAddonManager::Stop  at Service.cpp:128
+Thread "<the add-on's Python thread>"
+#9  KODI::MESSAGING::CApplicationMessenger::SendMsg  at ApplicationMessenger.cpp:143
+#11 XBMCAddon::xbmc::Player::pause
+#12 PythonBindings::xbmc_XBMCAddon_xbmc_Player_pause
+```
+
+The app thread waits for the script manager's lock, the job worker holds the
+lock and waits for the GIL, and the Python thread holds the GIL and waits for
+the app thread. The add-on being stopped need not be the one that paused.
 
 ## Native backtraces on an unrooted Android TV box
 
@@ -190,6 +220,8 @@ its upstream status. Recovery is a force-stop; nothing else clears it.
 - A Flatpak crashlog reports `gdb not installed` and looks like the crash
   produced no backtrace at all, when the core dump is sitting in
   `coredumpctl`.
+- A freeze that starts when an add-on is disabled or updated is blamed on that
+  add-on, when the thread that holds the GIL can belong to another one.
 
 ## Open questions
 
@@ -206,3 +238,5 @@ its upstream status. Recovery is a force-stop; nothing else clears it.
 - [`kodi-process-control`](../kodi-process-control/SKILL.md) — force-stopping and
   restarting cleanly
 - [`kodi-adb`](../kodi-adb/SKILL.md) — the Android tooling this leans on
+- [`kodi-addon-lifecycle`](../kodi-addon-lifecycle/SKILL.md) — why the GUI waits
+  for every add-on's stop, and the Python calls that freeze Kodi during one

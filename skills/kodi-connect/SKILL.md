@@ -181,7 +181,8 @@ kodi-remote get JSONRPC.Introspect
   than being confirmed working.
 - Android 11+ wireless debugging advertises `_adb-tls-connect._tcp` over mDNS with
   a rotating port. `kodi-discover` reports already-connected ADB devices but does
-  not yet browse for that service.
+  not yet browse for that service;
+  [`kodi-adb`](../kodi-adb/SKILL.md#finding-the-port-again) has a query that does.
 
 ## See also
 

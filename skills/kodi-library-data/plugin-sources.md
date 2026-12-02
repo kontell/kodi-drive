@@ -463,7 +463,8 @@ What the music scanner does differently from the video one decides the layout.
   the listing, and a folder the root listing no longer names keeps its songs.
   Ids, play counts and last-played survive by **file name** (`FileItemsToAlbums`
   looks each item's path up in the map and copies `idSong`, `iTimesPlayed`,
-  `lastPlayed`). To remove a song, list its directory without it; to remove an
+  `lastPlayed`); a song the listing adds can cost one of them its row (the next
+  section). To remove a song, list its directory without it; to remove an
   album, list its directory empty; a root walk removes nothing on its own
   (observed: a root scan with every album folder absent from the root listing
   left every song; the same scan with the folders still listed and each listing
@@ -526,3 +527,97 @@ What the music scanner does differently from the video one decides the layout.
   Failed to create the decoder`). Opened by its `file` — what the music windows
   do — the same song resolved through the plugin and played.
 
+## A music rescan that adds songs can drop others (Kodi 22)
+
+`RetrieveMusicInfo` deletes every song of the directory, then files the
+listing (`xbmc/music/infoscanner/MusicInfoScanner.cpp` lines 944–997 at
+`d686683a`, 22.0rc2). A song the directory had goes back under its old
+`idSong` (line 682). A new one is inserted with `NULL`
+(`CMusicDatabase::AddSong`, `xbmc/music/MusicDatabase.cpp` line 1178), and
+`song.idSong` is `integer primary key` without `AUTOINCREMENT` (line 245), so
+SQLite numbers it one above the highest id **left in the table**. Where the
+deleted songs held the highest ids, that is an id one of them is about to be
+filed under. Its insert then fails, `AddSong` catches the error and logs it
+(line 1251), and the song is not in the library. One song goes for each id
+taken. The scan ends like any other and stores the directory's hash (line
+547), so the next scan skips the directory "due to no change".
+
+Observed on 22.0 (Piers branch `846211c8`, MyMusic84) with a plugin that lists
+five songs of one album and then six; every song has the same date until the
+table says otherwise:
+
+| Scan of the directory | `song` table after it (`idSong`=title) |
+|---|---|
+| five songs | 1=M 1, 2=M 2, 3=M 3, 4=M 4, 5=M 5 |
+| the five and `A 1` | 1=A 1, 2=M 2, 3=M 3, 4=M 4, 5=M 5 |
+| the same six | skipped, nothing changed |
+| the same six, other dates | 1=A 1, 2=M 1, 3=M 3, 4=M 4, 5=M 5 |
+| again, other dates | 1=A 1, 2=M 1, 3=M 2, 4=M 4, 5=M 5 |
+| and three times more | 1=A 1, 2=M 1, 3=M 2, 4=M 3, 5=M 4, 6=M 5 |
+
+```
+DoScan Rescanning dir 'plugin://plugin.audio.scanprobe/album/' due to change
+SQL: [MyMusic84.db] SQLite error SQLITE_CONSTRAINT_PRIMARYKEY (UNIQUE constraint failed: song.idSong)
+musicdatabase:unable to addsong (INSERT INTO song (idSong, …
+```
+
+- **A rescan that puts the song back costs the next one.** The missing song
+  has no row, so it is the new one now and takes the id of a song filed after
+  it. In the table the loss moves down the album a song a rescan and ends when
+  the missing song is the last one filed, the fifth rescan.
+- **The listing does not choose the order.** The scanner sorts it by label
+  (lines 514 and 536). Songs with a MusicBrainz album id are filed in that
+  order; the rest are sorted again by disc and track within their album name
+  (lines 696–724). Observed: a new song labelled last and numbered track 1
+  cost the first of five songs its row on an album without a MusicBrainz id,
+  and cost nothing on an album with one.
+- **A song elsewhere with a higher id prevents it.** Observed: with one song
+  of another directory filed after the five (id 6), the new song was numbered
+  7 and nothing was lost. An album that arrives in two parts, with nothing
+  filed between them, is the case that loses songs.
+- **It is not specific to plugins** (inferred: the scanner files a file
+  listing through the same two functions; only a plugin was run). 21.3 and
+  20.5 have the same statements (sourced: `MusicDatabase.cpp` lines 193 and
+  1092, and 193 and 1088; `MusicInfoScanner.cpp` line 652 in both).
+- **Kodi 23 is not affected.** It declares `AUTOINCREMENT` on `song.idSong`
+  and on the other ids JSON-RPC hands out, and rebuilds an existing database
+  for it (xbmc PR #29622, `da968f69`, MyMusic85). Observed on 23.0 alpha
+  (master `d46135ca`): every scan in the table kept all its songs.
+
+## Songs can be added to a directory by scanning another one
+
+The scan deletes the songs of the directory it was given, and only those. Each
+song it is handed is filed under the path of **the song's own URL**
+(`SplitPath` and `AddPath` on the song's file name, `MusicDatabase.cpp` lines
+1127–1128 at `d686683a`). A directory that lists songs whose URLs lie in
+another one therefore adds them to that one and removes nothing.
+
+Observed on 22.0 and 23.0 alpha: with five songs filed from `…/album/`, a scan
+of `…/extra/`, which lists `…/album/a1.flac` alone, filed it as id 6 under the
+`…/album/` path row and left the five as they were. A later scan of `…/album/`
+listing all six kept the six ids. That is how a plugin adds songs to an album
+without the rescan above, and without Kodi re-filing the rest of it.
+
+- **Never the directory and its additions in one scan.** `AddPath` answers
+  from a cache that lasts as long as the scan (lines 3111–3133; `EmptyCache`
+  runs at the end, `MusicInfoScanner.cpp` line 204), and `RemoveSongsFromPath`
+  deletes the directory's row in `path` along with its songs (line 11342). A
+  directory that was filed into before its own listing is read in the same
+  scan has every song of it filed under the id of a deleted path row. Observed
+  on 22.0 and 23.0 alpha with a directory that lists `…/album/a1.flac` and the
+  folder `…/album/`: all six songs in `song` with an `idPath` that `path` does
+  not have, `songview` empty (it joins `path`, line 517), and
+  `AudioLibrary.GetSongs` answering `limits.total` 6 with no song, because the
+  total is counted from `song` alone (line 7789). Nothing is logged.
+- **The listing directory keeps its hash.** A scan leaves it a row in `path`
+  with the hash of what it listed, which the cleanup after a scan does not
+  touch (`CleanupOrphanedItems`: "paths aren't cleaned up here", line 4621).
+  The same listing again is skipped: observed, after the added song had been
+  listed out of the album, `Skipping dir '…/extra/' due to no change` and no
+  song. With another date on the item it was filed again.
+- **A new song takes the row of the same recording.** For a song with no id to
+  keep, `AddSong` first looks for a row of the same album, disc and track with
+  the same MusicBrainz track id, and updates that row, path and all (lines
+  1130–1135 and 1411). Observed: a listing of `m3-other-file.flac` with the
+  MusicBrainz track id of `m3.flac` moved row 3 to it, and `m3.flac` had no
+  row. That is what a renamed file wants and what a second copy does not.
